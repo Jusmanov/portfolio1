@@ -1,0 +1,55 @@
+-- Run once in Supabase SQL Editor. Safe to rerun: existing content is preserved.
+-- Admin: 3948ba1b-bf46-4f5c-9413-96f27fc954ff
+begin;
+create table if not exists public.portfolio_content (
+  version text primary key check (version in ('draft','published')),
+  content jsonb not null check (jsonb_typeof(content) = 'object'),
+  updated_at timestamptz not null default now()
+);
+alter table public.portfolio_content enable row level security;
+revoke all on public.portfolio_content from public, anon, authenticated;
+grant select on public.portfolio_content to anon, authenticated;
+grant insert, update on public.portfolio_content to authenticated;
+
+drop policy if exists "portfolio read published" on public.portfolio_content;
+create policy "portfolio read published" on public.portfolio_content for select to anon, authenticated
+using (version = 'published');
+drop policy if exists "portfolio owner read" on public.portfolio_content;
+create policy "portfolio owner read" on public.portfolio_content for select to authenticated
+using ((select auth.uid()) = '3948ba1b-bf46-4f5c-9413-96f27fc954ff'::uuid);
+drop policy if exists "portfolio owner insert" on public.portfolio_content;
+create policy "portfolio owner insert" on public.portfolio_content for insert to authenticated
+with check ((select auth.uid()) = '3948ba1b-bf46-4f5c-9413-96f27fc954ff'::uuid);
+drop policy if exists "portfolio owner update" on public.portfolio_content;
+create policy "portfolio owner update" on public.portfolio_content for update to authenticated
+using ((select auth.uid()) = '3948ba1b-bf46-4f5c-9413-96f27fc954ff'::uuid)
+with check ((select auth.uid()) = '3948ba1b-bf46-4f5c-9413-96f27fc954ff'::uuid);
+
+-- Private bucket. Uploads are immutable and only become readable by the public
+-- once their exact storage reference appears in the published content row.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('portfolio-media','portfolio-media',false,8388608,array['image/png','image/jpeg','image/webp','image/gif'])
+on conflict (id) do update set public=false,file_size_limit=8388608,allowed_mime_types=excluded.allowed_mime_types;
+
+drop policy if exists "portfolio owner upload" on storage.objects;
+create policy "portfolio owner upload" on storage.objects for insert to authenticated
+with check (bucket_id='portfolio-media' and (select auth.uid()) = '3948ba1b-bf46-4f5c-9413-96f27fc954ff'::uuid
+  and (storage.foldername(name))[1] = '3948ba1b-bf46-4f5c-9413-96f27fc954ff');
+drop policy if exists "portfolio owner media read" on storage.objects;
+create policy "portfolio owner media read" on storage.objects for select to authenticated
+using (bucket_id='portfolio-media' and (select auth.uid()) = '3948ba1b-bf46-4f5c-9413-96f27fc954ff'::uuid);
+drop policy if exists "portfolio published media read" on storage.objects;
+create policy "portfolio published media read" on storage.objects for select to anon, authenticated
+using (bucket_id='portfolio-media' and exists (
+  select 1 from public.portfolio_content p
+  cross join lateral jsonb_array_elements(p.content->'categories') as cat(value)
+  cross join lateral jsonb_array_elements(cat.value->'items') as item(value)
+  where p.version='published' and item.value->>'image' = 'storage:' || storage.objects.name
+));
+
+-- Initial demo uses existing sample text and SVGs; replace through the admin editor.
+insert into public.portfolio_content(version,content)
+values ('draft',$portfolio${"name":"John Usmanov","intro1":"John Usmanov is a student and independent maker based in Chapel Hill, North Carolina.","intro2":"A collection of things I've written, drawn, made, and otherwise found worth keeping. Always a work in progress.","indexTitle":"Things worth keeping.","indexText":"A home for writing, visual work, sketches, and everything in between.","about":"I'm John, a student at UNC–Chapel Hill with an interest in art, writing, finance, and the sciences. This is a space for those interests to coexist.","email":"","substack":"","frame":"#ffc9c5","canvas":"#ffffff","categories":[{"id":"writing","name":"Writing","description":"Essays, observations and other attempts to put things into words.","kind":"writing","items":[{"id":"w1","title":"On the art of paying attention","description":"A placeholder for a featured essay.","body":"Replace this text with your own writing, or add a link to your Substack.","url":"","image":"","art":"","sample":true},{"id":"w2","title":"Notes on unfinished things","description":"A placeholder for shorter-form writing.","body":"","url":"","image":"","art":"","sample":true}]},{"id":"studio","name":"Studio","description":"Digital art, graphic experiments and visual studies.","kind":"gallery","items":[{"id":"a1","title":"A study in motion","description":"Illustrative artwork placeholder.","art":"car-art","image":"","sample":true},{"id":"a2","title":"Invisible structures","description":"Geometric study placeholder.","art":"orbit-art","image":"","sample":true},{"id":"a3","title":"A small arrangement","description":"Color study placeholder.","art":"color-art","image":"","sample":true}]},{"id":"sketchbook","name":"Sketchbook","description":"Rough ideas, drawings, and work in progress.","kind":"gallery","items":[{"id":"s1","title":"Notebook / 01","description":"Replace with a scan of your sketchbook.","art":"sketch-art","image":"","sample":true},{"id":"s2","title":"Shapes, again","description":"An illustrative sketch placeholder.","art":"sketch-two","image":"","sample":true}]},{"id":"marginalia","name":"Marginalia","description":"Fragments and passing thoughts.","kind":"notes","items":[{"id":"n1","title":"Leave room for unfinished things.","description":"A placeholder note.","sample":true}]}],"tiles":[{"id":"t1","label":"Digital art","item":"a1","style":"tablet","mode":"image","x":25,"y":27,"w":33,"h":36,"r":30,"z":3,"mx":25,"my":22,"mw":60,"mh":33},{"id":"t2","label":"Writing","item":"w1","style":"tablet","mode":"article","x":37,"y":73,"w":35,"h":43,"r":-43,"z":5,"mx":30,"my":66,"mw":62,"mh":38},{"id":"t3","label":"Sketchbook","item":"s1","style":"phone","mode":"feature","x":65.5,"y":61,"w":22,"h":74,"r":9,"z":7,"mx":65,"my":56,"mw":42,"mh":69},{"id":"t4","label":"Visual studies","item":"a3","style":"phone","mode":"feature","x":88,"y":57,"w":22,"h":74,"r":11,"z":6,"mx":91,"my":46,"mw":40,"mh":65}],"badges":[{"id":"b1","color":"#f23d99","symbol":"smile","x":9.5,"y":8.5,"w":12,"r":-12,"z":2,"mx":8,"my":3},{"id":"b2","color":"#40b7ef","symbol":"blank","x":21,"y":4,"w":12,"r":0,"z":4,"mx":38,"my":2},{"id":"b3","color":"#ffc314","symbol":"smile","x":4.8,"y":25,"w":12,"r":-12,"z":8,"mx":1,"my":28},{"id":"b4","color":"#ff7805","symbol":"cross","x":53,"y":17,"w":12,"r":-12,"z":2,"mx":55,"my":9},{"id":"b5","color":"#6331ed","symbol":"sad","x":65,"y":10,"w":12,"r":15,"z":2,"mx":78,"my":4},{"id":"b6","color":"#ff404c","symbol":"sad","x":88.5,"y":10,"w":12,"r":30,"z":3,"mx":99,"my":16},{"id":"b7","color":"#42aceb","symbol":"sleep","x":6,"y":56,"w":12,"r":8,"z":3,"mx":4,"my":52},{"id":"b8","color":"#b14ef3","symbol":"crosssmile","x":16.4,"y":92,"w":12,"r":16,"z":8,"mx":15,"my":95},{"id":"b9","color":"#70dc28","symbol":"sleep","x":97.5,"y":93,"w":12,"r":24,"z":9,"mx":98,"my":90}]}$portfolio$::jsonb),
+       ('published',$portfolio${"name":"John Usmanov","intro1":"John Usmanov is a student and independent maker based in Chapel Hill, North Carolina.","intro2":"A collection of things I've written, drawn, made, and otherwise found worth keeping. Always a work in progress.","indexTitle":"Things worth keeping.","indexText":"A home for writing, visual work, sketches, and everything in between.","about":"I'm John, a student at UNC–Chapel Hill with an interest in art, writing, finance, and the sciences. This is a space for those interests to coexist.","email":"","substack":"","frame":"#ffc9c5","canvas":"#ffffff","categories":[{"id":"writing","name":"Writing","description":"Essays, observations and other attempts to put things into words.","kind":"writing","items":[{"id":"w1","title":"On the art of paying attention","description":"A placeholder for a featured essay.","body":"Replace this text with your own writing, or add a link to your Substack.","url":"","image":"","art":"","sample":true},{"id":"w2","title":"Notes on unfinished things","description":"A placeholder for shorter-form writing.","body":"","url":"","image":"","art":"","sample":true}]},{"id":"studio","name":"Studio","description":"Digital art, graphic experiments and visual studies.","kind":"gallery","items":[{"id":"a1","title":"A study in motion","description":"Illustrative artwork placeholder.","art":"car-art","image":"","sample":true},{"id":"a2","title":"Invisible structures","description":"Geometric study placeholder.","art":"orbit-art","image":"","sample":true},{"id":"a3","title":"A small arrangement","description":"Color study placeholder.","art":"color-art","image":"","sample":true}]},{"id":"sketchbook","name":"Sketchbook","description":"Rough ideas, drawings, and work in progress.","kind":"gallery","items":[{"id":"s1","title":"Notebook / 01","description":"Replace with a scan of your sketchbook.","art":"sketch-art","image":"","sample":true},{"id":"s2","title":"Shapes, again","description":"An illustrative sketch placeholder.","art":"sketch-two","image":"","sample":true}]},{"id":"marginalia","name":"Marginalia","description":"Fragments and passing thoughts.","kind":"notes","items":[{"id":"n1","title":"Leave room for unfinished things.","description":"A placeholder note.","sample":true}]}],"tiles":[{"id":"t1","label":"Digital art","item":"a1","style":"tablet","mode":"image","x":25,"y":27,"w":33,"h":36,"r":30,"z":3,"mx":25,"my":22,"mw":60,"mh":33},{"id":"t2","label":"Writing","item":"w1","style":"tablet","mode":"article","x":37,"y":73,"w":35,"h":43,"r":-43,"z":5,"mx":30,"my":66,"mw":62,"mh":38},{"id":"t3","label":"Sketchbook","item":"s1","style":"phone","mode":"feature","x":65.5,"y":61,"w":22,"h":74,"r":9,"z":7,"mx":65,"my":56,"mw":42,"mh":69},{"id":"t4","label":"Visual studies","item":"a3","style":"phone","mode":"feature","x":88,"y":57,"w":22,"h":74,"r":11,"z":6,"mx":91,"my":46,"mw":40,"mh":65}],"badges":[{"id":"b1","color":"#f23d99","symbol":"smile","x":9.5,"y":8.5,"w":12,"r":-12,"z":2,"mx":8,"my":3},{"id":"b2","color":"#40b7ef","symbol":"blank","x":21,"y":4,"w":12,"r":0,"z":4,"mx":38,"my":2},{"id":"b3","color":"#ffc314","symbol":"smile","x":4.8,"y":25,"w":12,"r":-12,"z":8,"mx":1,"my":28},{"id":"b4","color":"#ff7805","symbol":"cross","x":53,"y":17,"w":12,"r":-12,"z":2,"mx":55,"my":9},{"id":"b5","color":"#6331ed","symbol":"sad","x":65,"y":10,"w":12,"r":15,"z":2,"mx":78,"my":4},{"id":"b6","color":"#ff404c","symbol":"sad","x":88.5,"y":10,"w":12,"r":30,"z":3,"mx":99,"my":16},{"id":"b7","color":"#42aceb","symbol":"sleep","x":6,"y":56,"w":12,"r":8,"z":3,"mx":4,"my":52},{"id":"b8","color":"#b14ef3","symbol":"crosssmile","x":16.4,"y":92,"w":12,"r":16,"z":8,"mx":15,"my":95},{"id":"b9","color":"#70dc28","symbol":"sleep","x":97.5,"y":93,"w":12,"r":24,"z":9,"mx":98,"my":90}]}$portfolio$::jsonb)
+on conflict (version) do nothing;
+commit;
